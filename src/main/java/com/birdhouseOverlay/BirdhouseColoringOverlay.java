@@ -1,8 +1,11 @@
 package com.birdhouseOverlay;
+
 import java.awt.Color;
 import java.awt.Dimension;
 import java.awt.Graphics2D;
 import java.awt.Shape;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Objects;
 import javax.inject.Inject;
 import lombok.extern.slf4j.Slf4j;
@@ -16,11 +19,6 @@ import net.runelite.client.ui.overlay.OverlayPosition;
 import net.runelite.client.ui.overlay.OverlayPriority;
 import net.runelite.client.ui.overlay.outline.ModelOutlineRenderer;
 
-import static net.runelite.api.VarPlayer.BIRD_HOUSE_MEADOW_NORTH;
-import static net.runelite.api.VarPlayer.BIRD_HOUSE_MEADOW_SOUTH;
-import static net.runelite.api.VarPlayer.BIRD_HOUSE_VALLEY_NORTH;
-import static net.runelite.api.VarPlayer.BIRD_HOUSE_VALLEY_SOUTH;
-
 @Slf4j
 class BirdhouseColoringOverlay extends Overlay {
 
@@ -30,12 +28,17 @@ class BirdhouseColoringOverlay extends Overlay {
 
     private static final int MAX_DISTANCE = 2350;
 
+    // Tracks hover state per birdhouse
+    private final Map<GameObject, Boolean> hoverMap = new HashMap<>();
+
     @Inject
-    private BirdhouseColoringOverlay(Client client, BirdhouseOverlayPlugin plugin, BirdhouseOverlayConfig config, ModelOutlineRenderer modelOutlineRenderer)
+    private BirdhouseColoringOverlay(Client client, BirdhouseOverlayPlugin plugin,
+                                     BirdhouseOverlayConfig config, ModelOutlineRenderer modelOutlineRenderer)
     {
         this.plugin = plugin;
         this.client = client;
         this.config = config;
+
         setPosition(OverlayPosition.DYNAMIC);
         setPriority(OverlayPriority.LOW);
         setLayer(OverlayLayer.ABOVE_SCENE);
@@ -44,66 +47,35 @@ class BirdhouseColoringOverlay extends Overlay {
     @Override
     public Dimension render(Graphics2D graphics)
     {
-        GameObject meadowNorth = plugin.getMeadowNorth();
-        GameObject meadowSouth = plugin.getMeadowSouth();
-        GameObject valleyNorth = plugin.getValleyNorth();
-        GameObject valleySouth = plugin.getValleySouth();
-
-        if (!Objects.isNull(meadowNorth))
-        {
-            int meadowNorthState = client.getVarpValue(BIRD_HOUSE_MEADOW_NORTH);
-            birdhouseStateRenderer(meadowNorth, meadowNorthState, graphics);
-        }
-
-        if (!Objects.isNull(meadowSouth))
-        {
-            int meadowSouthState = client.getVarpValue(BIRD_HOUSE_MEADOW_SOUTH);
-            birdhouseStateRenderer(meadowSouth, meadowSouthState, graphics);
-        }
-
-        if (!Objects.isNull(valleyNorth))
-        {
-            int valleyNorthState = client.getVarpValue(BIRD_HOUSE_VALLEY_NORTH);
-            birdhouseStateRenderer(valleyNorth, valleyNorthState, graphics);
-        }
-
-        if (!Objects.isNull(valleySouth))
-        {
-            int valleySouthState = client.getVarpValue(BIRD_HOUSE_VALLEY_SOUTH);
-            birdhouseStateRenderer(valleySouth, valleySouthState, graphics);
-        }
+        renderBirdhouse(plugin.getMeadowNorth(), graphics);
+        renderBirdhouse(plugin.getMeadowSouth(), graphics);
+        renderBirdhouse(plugin.getValleyNorth(), graphics);
+        renderBirdhouse(plugin.getValleySouth(), graphics);
 
         return null;
     }
 
-    private void birdhouseStateRenderer(GameObject birdhouse, int state, Graphics2D graphics)
+    private void renderBirdhouse(GameObject birdhouse, Graphics2D graphics)
     {
-        Color unbuiltColor = config.getUnbuiltColor();
-        Color unseededColor = config.getUnseededColor();
-        Color seededColor = config.getSeededColor();
+        if (birdhouse == null) {
+            // Remove any stale hover state to prevent memory leaks
+            hoverMap.remove(birdhouse);
+            return;
+        }
 
-        if (state == 0)
-        {
-            renderObject(birdhouse, graphics, unbuiltColor);
-            log.debug(birdhouse + "rendered RED");
+        Color color = plugin.getCachedColor(birdhouse);
+        if (color == null) {
+            // Birdhouse exists but no color cached yet (rare at startup)
+            return;
         }
-        else if (state % 3 == 0)
-        {
-            renderObject(birdhouse, graphics, seededColor);
-            log.debug(birdhouse + "rendered GREEN");
-        }
-        else
-        {
-            renderObject(birdhouse, graphics, unseededColor);
-            log.debug(birdhouse + "rendered YELLOW");
-        }
+
+        renderObject(birdhouse, graphics, color);
     }
 
     private void renderObject(GameObject object, Graphics2D graphics, Color color)
     {
         LocalPoint localLocation = client.getLocalPlayer().getLocalLocation();
-        if (Objects.isNull(localLocation))
-        {
+        if (Objects.isNull(localLocation)) {
             return;
         }
 
@@ -115,21 +87,36 @@ class BirdhouseColoringOverlay extends Overlay {
             Shape objectClickbox = object.getClickbox();
             if (objectClickbox != null)
             {
-                if (objectClickbox.contains(mousePosition.getX(), mousePosition.getY()))
+                boolean isHovered = objectClickbox.contains(mousePosition.getX(), mousePosition.getY());
+                Boolean lastHover = hoverMap.getOrDefault(object, false);
+
+                if (isHovered != lastHover)
                 {
-                    graphics.setColor(color.darker());
-                    log.debug("Setting Clickbox - Darker");
-                }
-                else
-                {
-                    graphics.setColor(color);
-                    log.debug("Setting Clickbox - Normal");
+                    hoverMap.put(object, isHovered);
+                    log.debug("Setting Clickbox - {} for {}", isHovered ? "Darker" : "Normal", object);
                 }
 
+                graphics.setColor(isHovered ? color.darker() : color);
                 graphics.draw(objectClickbox);
+
+                // semi-transparent fill
                 graphics.setColor(new Color(color.getRed(), color.getGreen(), color.getBlue(), 20));
                 graphics.fill(objectClickbox);
             }
         }
+    }
+
+    /** Called when/if birdhouse despawn/plugin resets to prevent memory leaks */
+    public void removeBirdhouse(GameObject birdhouse)
+    {
+        if (birdhouse != null) {
+            hoverMap.remove(birdhouse);
+        }
+    }
+
+    /** Clear all hover state*/
+    public void clearAll()
+    {
+        hoverMap.clear();
     }
 }
